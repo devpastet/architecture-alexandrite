@@ -1,0 +1,72 @@
+@startuml c4-containers-logging
+' Текущая архитектура «Александрит» (C4, уровень контейнеров).
+' Перенесено с исходной диаграммы задания (jewerly_c4_model).
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_LEFT_RIGHT()
+title Jewerly Store System — логирование (новое выделено красным)
+
+AddElementTag("new", $bgColor="#d00000", $fontColor="#ffffff", $borderColor="#800000")
+AddElementTag("logsrc", $borderColor="#d00000")
+AddRelTag("new", $textColor="#d00000", $lineColor="#d00000")
+
+Person(customer, "Customer", "Покупатель B2C")
+Person(seller, "Seller", "Работает с заказом, подтверждает производство")
+Person_Ext(api_user, "API user", "Партнёр B2B, работает через API")
+Person(operator, "Operator", "Берёт заказ в работу, изготавливает украшение")
+
+System_Boundary(alex, "Jewerly Store System") {
+  Container(shop_fe, "Internet Shop", "Vue, TypeScript, Three.js", "Заказ, 3D-модель. + ошибки JS в Shop API", $tags="logsrc")
+  Container(shop_api, "Shop API", "Spring Boot", "Заказы B2C. + JSON-логи (logback), trace_id, order_id", $tags="logsrc")
+  ContainerDb(shop_db, "Shop DB", "PostgreSQL", "Основная информация о клиентах и их заказах (общая для Shop API и CRM API)")
+  ContainerDb(s3, "3d files storage", "S3-based storage", "Хранит 3D-файлы для расчёта")
+
+  Container(crm_fe, "CRM", "Vue, TypeScript", "Интерфейс продавцов")
+  Container(crm_api, "CRM API", "Spring Boot", "Заказы, подтверждение. + JSON-логи, trace_id, order_id", $tags="logsrc")
+
+  ContainerQueue(mq, "Messages Queue", "RabbitMQ", "Новые заказы и статусы. Логи брокера (connections, DLQ, alarms)", $tags="logsrc")
+
+  Container(mes_fe, "MES", "React, TypeScript", "Список заказов. + ошибки JS в MES API", $tags="logsrc")
+  Container(mes_api, "MES API", "C#", "Назначение, список, расчёт. + JSON-логи (Serilog), trace_id, order_id, client_id", $tags="logsrc")
+  ContainerDb(mes_db, "MES db", "PostgreSQL", "Заказы, назначения операторов, статусы с точки зрения MES")
+
+  Container(agent, "Агенты сбора логов", "Fluent Bit (на каждой VM)", "Чтение stdout/файлов, парсинг, маскирование ПДн, буфер", $tags="new")
+  ContainerQueue(buf, "Буфер логов", "Yandex Data Streams / Kafka", "Сглаживает пики", $tags="new")
+  Container(ingest, "Ingest pipeline", "Data Prepper", "Обогащение, маршрутизация по индексам", $tags="new")
+  ContainerDb(os, "Хранилище логов", "Managed OpenSearch", "Индексы по системам, ISM, Anomaly Detection, Alerting", $tags="new")
+  Container(osd, "UI анализа логов", "OpenSearch Dashboards + Grafana, SSO, RBAC", "Поиск по order_id / trace_id, дашборды", $tags="new")
+  ContainerDb(archive, "Архив логов", "Yandex Object Storage", "Аудит и бизнес-события до 1 года", $tags="new")
+}
+
+Person(support, "Поддержка / разработчик", "Разбирает инциденты")
+System_Ext(notify, "Каналы уведомлений", "Telegram / e-mail / дежурный")
+
+Rel(customer, shop_fe, "Использует", "HTTPS")
+Rel(shop_fe, shop_api, "API-запросы", "HTTPS/REST")
+Rel(shop_api, shop_db, "Читает и пишет", "JDBC")
+Rel(shop_api, s3, "Загружает файлы", "S3 API")
+
+Rel(seller, crm_fe, "Использует", "HTTPS")
+Rel(crm_fe, crm_api, "API-запросы", "HTTPS/REST")
+Rel(crm_api, shop_db, "Читает и пишет", "JDBC")
+Rel(crm_api, s3, "Читает 3D-файлы", "S3 API")
+BiRel(crm_api, mq, "Публикует и получает сообщения", "AMQP")
+
+Rel(api_user, mes_api, "Расчёт стоимости и заказ", "HTTPS/REST")
+Rel(operator, mes_fe, "Использует", "HTTPS")
+Rel(mes_fe, mes_api, "API-запросы", "HTTPS/REST")
+Rel(mes_api, s3, "Читает 3D-файлы", "S3 API")
+Rel(mes_api, mes_db, "Читает и пишет", "ADO.NET")
+BiRel(mes_api, mq, "Публикует и получает сообщения", "AMQP")
+Rel(shop_api, agent, "Логи", "stdout", $tags="new")
+Rel(crm_api, agent, "Логи", "stdout", $tags="new")
+Rel(mes_api, agent, "Логи", "stdout", $tags="new")
+Rel(mq, agent, "Логи брокера", "file", $tags="new")
+Rel(agent, buf, "Пакеты логов", "Kafka API / TLS", $tags="new")
+Rel(buf, ingest, "Читает", "Kafka API", $tags="new")
+Rel(ingest, os, "Индексирует", "HTTPS", $tags="new")
+Rel(os, archive, "Snapshot старых индексов", "S3 API", $tags="new")
+Rel(osd, os, "Запросы", "HTTPS", $tags="new")
+Rel(os, notify, "Алерты и аномалии", "Webhook", $tags="new")
+Rel(support, osd, "Ищет логи по order_id", "HTTPS", $tags="new")
+@enduml
