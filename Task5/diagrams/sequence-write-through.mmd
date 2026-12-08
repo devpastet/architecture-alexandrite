@@ -1,0 +1,23 @@
+sequenceDiagram
+    autonumber
+    actor Op as Оператор
+    participant FE as MES Frontend
+    participant API as MES API
+    participant Cache as Redis (sorted sets)
+    participant DB as MES DB
+
+    Note over Op,DB: Чтение
+    Op->>FE: Открывает дашборд
+    FE->>API: GET /orders?status=S&page=1
+    API->>Cache: ZREVRANGE mes:status:S 0 49 + HMGET mes:order:{id}...
+    Cache-->>API: Заказы
+    API-->>FE: 200 OK
+
+    Note over Op,DB: Запись
+    Op->>FE: Взять в работу
+    FE->>API: POST /orders/{id}/start
+    API->>DB: UPDATE ... WHERE status='MANUFACTURING_APPROVED'
+    DB-->>API: OK
+    API->>Cache: MULTI: ZREM mes:status:APPROVED id; ZADD mes:status:STARTED ts id; HSET mes:order:id ...; EXEC
+    API-->>FE: 200 OK
+    API--)FE: push «список изменился» (SignalR) всем операторам

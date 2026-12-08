@@ -1,0 +1,66 @@
+@startuml c4-containers-tracing
+' Текущая архитектура «Александрит» (C4, уровень контейнеров).
+' Перенесено с исходной диаграммы задания (jewerly_c4_model).
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_LEFT_RIGHT()
+title Jewerly Store System — трейсинг (новое выделено красным)
+
+AddElementTag("new", $bgColor="#d00000", $fontColor="#ffffff", $borderColor="#800000")
+AddElementTag("changed", $borderColor="#d00000", $fontColor="#ffffff")
+AddRelTag("new", $textColor="#d00000", $lineColor="#d00000")
+
+Person(customer, "Customer", "Покупатель B2C")
+Person(seller, "Seller", "Работает с заказом, подтверждает производство")
+Person_Ext(api_user, "API user", "Партнёр B2B, работает через API")
+Person(operator, "Operator", "Берёт заказ в работу, изготавливает украшение")
+
+System_Boundary(alex, "Jewerly Store System") {
+  Container(shop_fe, "Internet Shop", "Vue, TypeScript, Three.js", "Заказ, 3D-модель. + OTel JS SDK: старт трейса, traceparent", $tags="changed")
+  Container(shop_api, "Shop API", "Spring Boot", "Заказы B2C. + OTel Java agent: спаны HTTP, JDBC, S3, атрибут order.id", $tags="changed")
+  ContainerDb(shop_db, "Shop DB", "PostgreSQL", "Основная информация о клиентах и их заказах (общая для Shop API и CRM API)")
+  ContainerDb(s3, "3d files storage", "S3-based storage", "Хранит 3D-файлы для расчёта")
+
+  Container(crm_fe, "CRM", "Vue, TypeScript", "Интерфейс продавцов. + OTel JS SDK", $tags="changed")
+  Container(crm_api, "CRM API", "Spring Boot", "Заказы, подтверждение. + OTel Java agent, traceparent в заголовках AMQP", $tags="changed")
+
+  ContainerQueue(mq, "Messages Queue", "RabbitMQ", "Новые заказы и статусы. traceparent и order_id в заголовках каждого сообщения", $tags="changed")
+
+  Container(mes_fe, "MES", "React, TypeScript", "Список заказов. + OTel JS SDK", $tags="changed")
+  Container(mes_api, "MES API", "C#", "Назначение, список, расчёт стоимости. + OTel .NET SDK: HTTP, БД, расчёт, AMQP publish/consume", $tags="changed")
+  ContainerDb(mes_db, "MES db", "PostgreSQL", "Заказы, назначения операторов, статусы с точки зрения MES")
+
+  Container(otel, "OpenTelemetry Collector", "otelcol-contrib", "Приём OTLP, tail sampling, удаление чувствительных атрибутов, экспорт", $tags="new")
+  ContainerDb(tempo, "Хранилище трейсов", "Grafana Tempo + Yandex Object Storage", "Трейсы, поиск по order.id и trace_id, retention 14 дней", $tags="new")
+  Container(grafana, "Интерфейс трейсинга", "Grafana (SSO, RBAC)", "Поиск и просмотр трейсов заказа", $tags="new")
+}
+
+Person(support, "Поддержка / разработчик", "Ищет, где застрял заказ")
+
+Rel(customer, shop_fe, "Использует", "HTTPS")
+Rel(shop_fe, shop_api, "API-запросы", "HTTPS/REST")
+Rel(shop_api, shop_db, "Читает и пишет", "JDBC")
+Rel(shop_api, s3, "Загружает файлы", "S3 API")
+
+Rel(seller, crm_fe, "Использует", "HTTPS")
+Rel(crm_fe, crm_api, "API-запросы", "HTTPS/REST")
+Rel(crm_api, shop_db, "Читает и пишет", "JDBC")
+Rel(crm_api, s3, "Читает 3D-файлы", "S3 API")
+BiRel(crm_api, mq, "Публикует и получает сообщения", "AMQP")
+
+Rel(api_user, mes_api, "Расчёт стоимости и заказ", "HTTPS/REST")
+Rel(operator, mes_fe, "Использует", "HTTPS")
+Rel(mes_fe, mes_api, "API-запросы", "HTTPS/REST")
+Rel(mes_api, s3, "Читает 3D-файлы", "S3 API")
+Rel(mes_api, mes_db, "Читает и пишет", "ADO.NET")
+BiRel(mes_api, mq, "Публикует и получает сообщения", "AMQP")
+Rel(shop_fe, otel, "Спаны браузера", "OTLP/HTTP", $tags="new")
+Rel(crm_fe, otel, "Спаны браузера", "OTLP/HTTP", $tags="new")
+Rel(mes_fe, otel, "Спаны браузера", "OTLP/HTTP", $tags="new")
+Rel(shop_api, otel, "Спаны", "OTLP/gRPC", $tags="new")
+Rel(crm_api, otel, "Спаны", "OTLP/gRPC", $tags="new")
+Rel(mes_api, otel, "Спаны", "OTLP/gRPC", $tags="new")
+Rel(otel, tempo, "Экспорт трейсов", "OTLP", $tags="new")
+Rel(grafana, tempo, "Запросы TraceQL", "HTTP", $tags="new")
+Rel(support, grafana, "Ищет трейсы по order.id", "HTTPS", $tags="new")
+@enduml

@@ -1,0 +1,62 @@
+sequenceDiagram
+    autonumber
+    actor Op as Оператор
+    participant FE as MES Frontend (React)
+    participant API as MES API (C#)
+    participant Cache as Redis (кеш дашборда)
+    participant DB as MES DB (PostgreSQL)
+    participant MQ as RabbitMQ
+    participant CRM as CRM
+
+    rect rgb(235, 245, 255)
+    Note over Op,DB: Чтение списка заказов (Cache-Aside)
+    Op->>FE: Открывает дашборд / фильтр по статусу
+    FE->>API: GET /orders?status=MANUFACTURING_APPROVED&page=1
+    API->>Cache: GET mes:dashboard:orders:MANUFACTURING_APPROVED:page:1:size:50
+    alt Попадание в кеш (hit)
+        Cache-->>API: Список заказов (JSON)
+    else Промах (miss)
+        Cache-->>API: nil
+        API->>Cache: SET mes:dashboard:lock:{key} NX EX 5
+        alt Блокировка получена
+            API->>DB: SELECT ... WHERE status=? ORDER BY created_at DESC LIMIT 50
+            DB-->>API: Строки заказов
+            API->>Cache: SET {key} {json} EX 60
+            API->>Cache: DEL mes:dashboard:lock:{key}
+        else Ключ уже перестраивает другой запрос
+            API->>API: Ждёт 50–100 мс и повторяет GET из кеша
+        end
+    end
+    API->>Cache: GET mes:dashboard:counts (тот же алгоритм hit/miss)
+    Cache-->>API: Счётчики по статусам
+    API-->>FE: 200 OK: заказы + счётчики
+    FE-->>Op: Отображает дашборд
+    end
+
+    rect rgb(255, 240, 235)
+    Note over CRM,DB: Запись изменения статуса (событие из CRM: MANUFACTURING_APPROVED)
+    CRM->>MQ: Событие order.status.changed (order_id, новый статус)
+    MQ->>API: Доставка события
+    API->>DB: BEGIN; UPDATE orders SET status='MANUFACTURING_APPROVED' WHERE id=?; INSERT outbox; COMMIT
+    DB-->>API: OK
+    API->>Cache: DEL ключей страниц старого и нового статуса + mes:dashboard:counts
+    Cache-->>API: OK
+    API->>MQ: ack
+    end
+
+    rect rgb(240, 255, 240)
+    Note over Op,DB: Запись изменения статуса оператором (взять в работу)
+    Op->>FE: Нажимает «Взять в работу»
+    FE->>API: POST /orders/{id}/start
+    API->>DB: UPDATE orders SET status='MANUFACTURING_STARTED', operator_id=? WHERE id=? AND status='MANUFACTURING_APPROVED'
+    alt Обновлена 1 строка
+        DB-->>API: 1 row
+        API->>Cache: DEL ключей статусов MANUFACTURING_APPROVED и MANUFACTURING_STARTED + counts
+        API->>MQ: Событие order.status.changed (через outbox)
+        API-->>FE: 200 OK — заказ ваш
+    else 0 строк (заказ уже взял другой оператор)
+        DB-->>API: 0 rows
+        API-->>FE: 409 Conflict
+    end
+    FE-->>Op: Результат + обновление списка
+    end
